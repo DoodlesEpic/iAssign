@@ -21,7 +21,7 @@ Os dois arquivos `.mbz` locais foram inspecionados e testados via `admin/cli/res
 
 ## 3. Correções Mínimas Aplicadas
 
-Seguindo uma abordagem conservadora (alterando o mínimo necessário do código, com um commit atômico por correção e validação prévia na documentação e no core do Moodle), foram aplicadas as correções abaixo:
+Seguindo uma abordagem conservadora (alterando o mínimo necessário do código, com um commit atômico por correção e validação prévia na documentação e no core do Moodle), foram aplicadas as correções abaixo. O detalhamento completo item a item, incluindo o que foi resolvido, o que foi mantido sem alteração e o que ficou pendente, está em [moodle_api_audit.md](moodle_api_audit.md).
 
 ### Instalação CLI, Configurações e Backup/Restore
 - Fallback de `REMOTE_ADDR` (`getremoteaddr()`) e `HTTP_USER_AGENT` (`''`) em `iassign_log::add_log()` no `locallib.php`, evitando `dml_write_exception` por coluna `NOT NULL` em execuções CLI.
@@ -77,3 +77,27 @@ Todo o trabalho concluído e os itens pendentes para a publicação no Moodle Ma
   - [#7](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/issues/7) Marketplace: remover arquivos residuais e de debug do repositório
   - [#8](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/issues/8) Marketplace: atualizar metadados de versão em `version.php`
   - [#9](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/issues/9) Marketplace: adequar plugin aos padrões de conformidade do Moodle
+
+## 6. Revisão e Verificação Final
+
+Antes de encerrar esta etapa, todo o conjunto de entregas foi revisado de forma autônoma:
+
+- **Sintaxe e scripts:** todos os 62 arquivos PHP ativos do plugin passaram em `php -l` dentro do container sem erros, e os scripts `docker/entrypoint.sh` e `docker/moodle-env.sh` passaram em `bash -n`.
+- **Segurança e saúde do container:** o ambiente ativo (`iassign-moodle` com Moodle 4.5.17 LTS e MariaDB 11.4) responde com HTTP 200 em `http://localhost:8080`, rodando PHP `8.3.37` (corrigido contra PHP2Shell) com `session.upload_progress.enabled` desativado e código sincronizado com a branch.
+- **Integridade do repositório:** histórico organizado em commits atômicos seguindo *Conventional Commits*, árvore de trabalho limpa e zero arquivos rastreados dentro de `curso-exportado/`.
+- **Alinhamento no GitHub:** a PR [#10](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/pull/10) está aberta, sem conflitos com `main` (`MERGEABLE` / `CLEAN`), vinculada ao milestone `Release 3.1` e fechando `#2` e `#3`, enquanto todas as pendências restantes estão registradas nas issues `#4` a `#9` e refletidas em [moodle_api_audit.md](moodle_api_audit.md).
+
+## 7. Próximos Passos
+
+Em ordem de prioridade para avançar até a publicação da **Release 3.1** no Moodle Marketplace:
+
+1. **Testes manuais no Moodle 4.5 LTS e merge da PR `#10`:** validar os fluxos manuais desejados no ambiente já em execução (`http://localhost:8080`), revisar a PR [#10](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/pull/10) e realizar o merge na `main` (fechando `#2` e `#3`).
+2. **Reexportação dos cursos de MAC110 na origem:** gerar novos arquivos `.mbz` com os XMLs íntegros e os binários `.ivph` incluídos para testar a restauração completa das atividades com seus arquivos originais de exercício.
+3. **Validação e ajustes no Moodle 5.2 e Moodle 5.3 LTS (issue [#4](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/issues/4), `@FelipeRochaBR`):** testar o plugin no Moodle 5.2 e no Moodle 5.3 LTS com PHP 8.3 e 8.4, cobrindo a migração nativa para Bootstrap 5.3 (atributos `data-*`, modais e tooltips), compatibilidade com `/public` somente leitura, referências antigas de `editor_atto`/`editor_tinymce` e eventuais avisos do PHP 8.4.
+4. **Bloqueadores obrigatórios do Moodle Marketplace (`Release 3.1`):**
+   - **Segurança ([#6](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/issues/6)):** exigir autenticação e autorização em `ilm_security.php`, adicionar `require_sesskey()` nos scripts administrativos, remover `eval()`, parametrizar consultas SQL concatenadas, trocar superglobais diretas pelas APIs de parâmetro do Moodle e validar o carregamento de XML remoto.
+   - **Privacidade ([#5](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/issues/5)):** implementar `classes/privacy/provider.php` (Privacy API / GDPR) cobrindo tabelas, preferências e arquivos de usuários.
+   - **Limpeza do pacote ([#7](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/issues/7)):** remover arquivos residuais e de debug (`ilm_debug/`, `view.html`, arquivos antigos `db/upgrade_202*.php` e cópias experimentais).
+   - **Conformidade Moodle ([#9](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/issues/9)):** adicionar `MOODLE_INTERNAL` nos arquivos de biblioteca faltantes, remover gravações diretas em `{files}`, revisar portabilidade de `db/upgrade.php`, fornecer `pix/monologo.svg` vetorial puro, implementar `iassign_reset_userdata()` e incluir o arquivo `LICENSE` (GPL v3).
+   - **Metadados finais ([#8](https://github.com/Laboratorio-de-Informatica-na-Educacao/iassign/issues/8)):** atualizar `$plugin->version`, `$plugin->release`, `$plugin->requires` e `$plugin->supported` em `version.php` antes de gerar o pacote final da `Release 3.1`.
+5. **Melhorias pós-Release 3.1 (baixa prioridade):** endereçar os avisos e depreciações adiados na seção 3 de [moodle_api_audit.md](moodle_api_audit.md) (como `db/log.php`, `XMLDB_UNSIGNED`, ajustes em `db/install.xml` e ícones Font Awesome 4) e planejar refatorações estruturais maiores com base nos testes já estabilizados.
