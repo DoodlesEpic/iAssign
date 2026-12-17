@@ -1,60 +1,59 @@
-# Experimento de Reprodução do MDL-84907
+# Reprodução do MDL-84907 nos backups do Moodle
 
-Validação prática da hipótese sobre o backup corrompido de 2026 (`error/restore_unknown_restore_type` com XMLs vazios e binários preservados em `files/`) comparando duas versões consecutivas do Moodle na série 4.4: **logo antes** (`v4.4.7`) e **logo depois** (`v4.4.8`) do patch do **MDL-84907**.
+Ao testar a importação dos backups de MAC110 no ambiente de desenvolvimento do iTarefa, nos deparamos com um comportamento curioso no arquivo exportado em dezembro de 2026. Embora os arquivos binários do curso estivessem lá dentro (incluindo vários exercícios `.ivph` do iVProg), todos os XMLs do pacote vieram com as tags e os atributos completamente vazios, fazendo a restauração abortar com `error/restore_unknown_restore_type`.
 
-## 1. Ambiente Controlado
+Este documento registra a investigação cronológica desse problema e o experimento controlado que fizemos nesta branch para confirmar se a causa raiz era mesmo o bug [MDL-84907](https://tracker.moodle.org/browse/MDL-84907) do próprio Moodle, e não uma falha na exportação do iTarefa.
 
-A imagem oficial `moodlehq/moodle-php-apache:8.3` compila o PHP com PCRE2 embutida (`10.42`), que ainda aceitava a regex antiga do Moodle. Em servidores Linux atualizados, o PHP empacotado pela distribuição usa a biblioteca **PCRE2 do sistema (10.45 ou superior)**, que passou a rejeitar o escape `\x-` sem dígito hexadecimal.
+## Por que funcionava em 2024 e quebrou em 2026
 
-Para reproduzir exatamente esse cenário de forma isolada, foi criado `docker/Dockerfile.mdl84907` baseado em **Alpine 3.22** com:
+A origem do erro é surpreendentemente antiga. Em 21 de abril de 2010 (`MDL-21432`, commit `69dd0c8cbf`), o primeiro commit do sistema de backup 2.0 do Moodle introduziu na linha 263 de `backup/util/xml/xml_writer.class.php` a seguinte expressão regular para limpar caracteres de controle antes de gravar qualquer texto ou atributo XML:
 
-- **PHP:** `8.3.36` (já corrigido contra PHP2Shell e com `session.upload_progress.enabled = Off`)
-- **PCRE2:** `10.46 2025-08-27`
-- **Banco de dados:** MariaDB `11.4`
-- **Versões do Moodle testadas:**
-  - **Antes do patch:** `v4.4.7` (`xml_safe_utf8()` usa `preg_replace('/[\x-\x8\xb-\xc\xe-\x1f\x7f]/is', '', $content ?? '')` na linha 263 de `backup/util/xml/xml_writer.class.php`)
-  - **Depois do patch:** `v4.4.8` (`xml_safe_utf8()` usa `core_text::trim_ctrl_chars($content ?? '')`)
+```php
+$content = preg_replace('/[\x-\x8\xb-\xc\xe-\x1f\x7f]/is', '', $content ?? '');
+```
 
-## 2. Curso Mock Criado (`docker/create-mock-course.php`)
+Faltou o dígito zero em `\x0`. Durante quase quinze anos isso não causou problemas porque tanto o PCRE quanto o PCRE2 (até a versão `10.44`) interpretavam `\x` sem dígito de forma permissiva, tratando o escape como `\x00`. Quando o backup de 2024 foi gerado em setembro daquele ano no Moodle `4.4.3+`, os sistemas operacionais ainda usavam versões antigas do PCRE2, então os XMLs saíram perfeitos.
 
-Em ambas as instâncias foi criado o mesmo curso via CLI (`shortname = MAC0499_PQ`), espelhando a estrutura dos cursos de MAC110:
+Isso mudou em 5 de fevereiro de 2025, com o lançamento do **PCRE2 10.45**, que passou a rejeitar `\x` sem dígitos hexadecimais com erro de compilação (`digits missing after \x`). No PHP, quando `preg_replace()` falha ao compilar a expressão, a função retorna `null` em vez de manter a string original. Na linha seguinte do `xml_writer.class.php`, esse `null` vira uma string vazia (`""`). Como o Moodle passa absolutamente todos os valores de tags e atributos pela função `xml_safe_utf8()`, o backup termina normalmente, com código de saída `0`, mas grava todos os arquivos XML em branco.
 
-- **Título:** Introdução à Programação Quântica
-- **Professor (`editingteacher`):** Big Brother (`bigbrother`)
-- **Alunos (`student`):** Winston Smith (`winston`), Julia Dixon (`julia`) e Tom Parsons (`parsons`)
-- **Estrutura:** Seção geral (fórum, página e URL) + 4 aulas temáticas com páginas (`page`), arquivos (`resource`: `resumo_aula01_qubits.txt`, `roteiro_algoritmo_grover.txt`), pasta (`folder`: `porta_hadamard.py`, `porta_cnot.py`), tarefa (`assign`: EP1) e **3 blocos do iTarefa (`mod_iassign`)** contendo **5 enunciados** (4 arquivos `.ivph` para `iVProg` e 1 arquivo `.iq` para `iQuestion` armazenados na File API) e submissões de exemplo.
+O Moodle corrigiu o problema entre março e abril de 2025 (`MDL-84907`), trocando a expressão regular por `core_text::trim_ctrl_chars()`, mudança entregue no **Moodle 4.4.8** e no **Moodle 4.5.4** em 14 de abril de 2025. Bastou manter um Moodle `4.4.3` de 2024 em um servidor Linux cujo sistema operacional foi atualizado entre 2025 e 2026 (levando o pacote `pcre2` para `10.45` ou superior) para o backup que antes funcionava passar a sair corrompido.
 
-## 3. Resultados Comparativos
+## Como montamos o experimento
 
-| Aspecto avaliado | Moodle `4.4.7` (antes do MDL-84907) | Moodle `4.4.8` (depois do MDL-84907) |
+A imagem oficial `moodlehq/moodle-php-apache:8.3` compila o PHP com sua própria cópia embutida do PCRE2 (`10.42`), o que esconde o bug. Para reproduzir o ambiente de um servidor Linux atualizado, adicionamos `docker/Dockerfile.mdl84907` baseado em Alpine 3.22, trazendo **PHP 8.3.36** linkado dinamicamente à **PCRE2 10.46** do sistema, e configuramos dois alvos consecutivos em `docker/moodle-env.sh`: o Moodle **`v4.4.7`** (última versão da série 4.4 antes do patch) e o Moodle **`v4.4.8`** (primeira versão já corrigida).
+
+Para garantir uma comparação justa, escrevemos o script `docker/create-mock-course.php`, que cria a mesma disciplina fictícia nas duas instâncias: **Introdução à Programação Quântica** (`MAC0499_PQ`), ministrada pelo professor Big Brother para três alunos (Winston Smith, Julia Dixon e Tom Parsons). O curso segue uma estrutura semelhante à de MAC110, combinando fórum, páginas, arquivos (`resource`), pasta com scripts Python (`folder`), tarefa (`assign`) e três blocos do iTarefa com cinco enunciados vinculados a arquivos reais (quatro `.ivph` e um `.iq`) e submissões de exemplo.
+
+## O que aconteceu na prática
+
+Rodamos `admin/cli/backup.php --courseid=2` nas duas instâncias e depois tentamos restaurar ambos os pacotes `.mbz` no Moodle `4.4.8` via `admin/cli/restore_backup.php`.
+
+No **Moodle 4.4.7**, o backup concluiu sem interromper a execução (`exit=0`, exibindo `Backup completed.`), mas despejou **3.872 avisos** de `preg_replace(): Compilation failed: digits missing after \x` na linha 263 de `xml_writer.class.php`, seguidos de avisos de `null` na linha 264. Ao abrir o arquivo `.mbz` gerado (`12,5 KB`), encontramos o mesmo padrão do backup de 2026: os 178 arquivos XML internos não tinham nenhum valor ou atributo preenchido, enquanto os 9 arquivos binários do curso (incluindo os 4 `.ivph` e o `.iq`) continuavam intactos em `files/`. Ao tentar restaurar esse pacote, o Moodle falhou exatamente com `Exception - error/restore_unknown_restore_type`.
+
+No **Moodle 4.4.8**, rodando exatamente o mesmo PHP `8.3.36` e a mesma PCRE2 `10.46`, o backup terminou com zero avisos. O pacote gerado (`17,5 KB`) trouxe 1.816 valores e atributos preenchidos nos 178 XMLs e todos os 9 binários corretamente associados em `files.xml`. A restauração criou o curso cópia sem erros, recuperando os 3 blocos do iTarefa, os 5 enunciados e os 5 arquivos `.ivph` e `.iq` íntegros no `moodledata`.
+
+| Medição | Moodle `4.4.7` (antes) | Moodle `4.4.8` (depois) |
 | --- | --- | --- |
-| PHP e PCRE2 | PHP `8.3.36` / PCRE2 `10.46` | PHP `8.3.36` / PCRE2 `10.46` |
-| Execução de `admin/cli/backup.php` | Conclui com `exit=0` (`Backup completed.`), mas emite **3.872 warnings** `preg_replace(): Compilation failed: digits missing after \x` em `xml_writer.class.php:263` e `Passing null` na linha `264` | Conclui com `exit=0` e **0 warnings** |
-| Tamanho do `.mbz` gerado | `12.764 bytes` | `17.883 bytes` |
-| XMLs internos (178 arquivos) | **0** valores ou atributos preenchidos (100% em branco: `<moodle_release></moodle_release>`, `<course id="" contextid="">`, `<iassign id="">`) | **1.816** valores e atributos preenchidos corretamente |
-| Binários reais em `files/` do `.mbz` | **9** arquivos preservados (4 `.ivph`, 1 `.iq`, 2 `.py` e 2 `.txt`), mas sem metadados em `files.xml` | **9** arquivos preservados (`5/5` exercícios do iTarefa e `4/4` recursos/pasta) com metadados íntegros em `files.xml` |
-| Restauração via `admin/cli/restore_backup.php` | Falha com **`Exception - error/restore_unknown_restore_type`** | Restaura com sucesso (`Course ID 3`), recuperando **3/3 blocos iTarefa**, **5/5 enunciados** e **5/5 arquivos `.ivph`/`.iq` íntegros no `moodledata`** |
+| Avisos de `preg_replace` no backup | 3.872 | 0 |
+| Valores e atributos preenchidos nos 178 XMLs | 0 | 1.816 |
+| Arquivos binários reais em `files/` | 9 (sem metadados no `files.xml`) | 9 (5/5 exercícios + 4/4 materiais) |
+| Resultado de `restore_backup.php` | `error/restore_unknown_restore_type` | Sucesso (`5/5` arquivos do iTarefa íntegros) |
 
-## 4. Conclusão
+## Conclusão
 
-O experimento reproduziu ponto por ponto o comportamento observado no backup de 2026:
+O experimento confirma que o **MDL-84907** explica completamente os XMLs vazios e o erro de restauração vistos no backup de 2026, bem como o motivo de o problema não existir em 2024. Também confirma que o código de exportação do iTarefa empacota e restaura os arquivos `.ivph` normalmente assim que o Moodle conta com o patch (ou roda sobre uma versão anterior do PCRE2).
 
-1. **O MDL-84907 é de fato a causa raiz** dos XMLs completamente vazios e do erro `error/restore_unknown_restore_type`. Como o `preg_replace()` falha na compilação sob PCRE2 10.45+ e retorna `null`, a linha seguinte converte o resultado em string vazia (`""`) para toda tag e todo atributo XML do backup, enquanto `backup.php` ainda finaliza com código de saída `0` e empacota os arquivos binários em `files/`.
-2. **A exportação do iTarefa funciona normalmente** assim que o Moodle possui o patch do MDL-84907 (ou PCRE2 anterior a 10.45): na `v4.4.8`, todos os 5 arquivos de exercício (`.ivph` e `.iq`) foram empacotados em `files/` e restaurados de volta no `moodledata` sem nenhuma alteração adicional no código de backup do plugin.
-
-## 5. Como Reproduzir
+## Como reproduzir localmente
 
 ```bash
-# Subir as duas instâncias em portas separadas
+# Subir Moodle 4.4.7 (antes) e 4.4.8 (depois) em portas separadas
 POD_NAME=iassign-mdl84907-before PORT=8081 ./docker/moodle-env.sh up 4.4.7
 POD_NAME=iassign-mdl84907-after  PORT=8082 ./docker/moodle-env.sh up 4.4.8
 
-# Criar o curso mock e gerar o backup em cada instância
-podman cp docker/create-mock-course.php iassign-mdl84907-before-app:/tmp/create-mock-course.php
-podman exec -u www-data iassign-mdl84907-before-app php /tmp/create-mock-course.php
-podman exec -u www-data iassign-mdl84907-before-app php /var/www/html/admin/cli/backup.php --courseid=2 --destination=/tmp
-
-podman cp docker/create-mock-course.php iassign-mdl84907-after-app:/tmp/create-mock-course.php
-podman exec -u www-data iassign-mdl84907-after-app php /tmp/create-mock-course.php
-podman exec -u www-data iassign-mdl84907-after-app php /var/www/html/admin/cli/backup.php --courseid=2 --destination=/tmp
+# Criar o curso mock e exportar o backup nas duas instâncias
+for c in iassign-mdl84907-before-app iassign-mdl84907-after-app; do
+    podman cp docker/create-mock-course.php "${c}:/tmp/create-mock-course.php"
+    podman exec -u www-data "${c}" php /tmp/create-mock-course.php
+    podman exec -u www-data "${c}" php /var/www/html/admin/cli/backup.php --courseid=2 --destination=/tmp
+done
 ```
