@@ -7,20 +7,23 @@ ROOT="$(cd "${DIR}/.." && pwd)"
 POD="${POD_NAME:-iassign-moodle}"
 PORT="${PORT:-8080}"
 
-# Map version argument to image tag, official Moodle Git tag, and plugin mount path.
+# Map version argument to image tag, official Moodle Git tag, Dockerfile, and plugin mount path.
 resolve_ref() {
+    DOCKERFILE="${DIR}/Dockerfile"
     case "${1:-4.5}" in
         4.5|4.5-lts|lts) VER="4.5"; REF="v4.5.17"; MOD_PATH="/var/www/html/mod/iassign" ;;
         4.4|4.4.3) VER="4.4.3"; REF="v4.4.3"; MOD_PATH="/var/www/html/mod/iassign" ;;
+        4.4.7) VER="4.4.7"; REF="v4.4.7"; DOCKERFILE="${DIR}/Dockerfile.mdl84907"; MOD_PATH="/var/www/html/mod/iassign" ;;
+        4.4.8) VER="4.4.8"; REF="v4.4.8"; DOCKERFILE="${DIR}/Dockerfile.mdl84907"; MOD_PATH="/var/www/html/mod/iassign" ;;
         5.2) VER="5.2"; REF="v5.2.6"; MOD_PATH="/var/www/html/public/mod/iassign" ;;
-        *) echo "Unsupported version: $1 (use 4.5, 4.4.3, or 5.2)" >&2; exit 1 ;;
+        *) echo "Unsupported version: $1 (use 4.5, 4.4.3, 4.4.7, 4.4.8, or 5.2)" >&2; exit 1 ;;
     esac
     IMAGE="localhost/iassign-moodle:${VER}"
 }
 
 # Build the Moodle image for the selected release.
 build() {
-    podman build --build-arg "MOODLE_REF=${REF}" -t "${IMAGE}" -f "${DIR}/Dockerfile" "${DIR}"
+    podman build --build-arg "MOODLE_REF=${REF}" -t "${IMAGE}" -f "${DOCKERFILE}" "${DIR}"
 }
 
 # Stream the plugin tree (excluding local-only directories) into a target container directory.
@@ -68,5 +71,5 @@ case "${1:-help}" in
            podman volume rm -f "${POD}-db-${VER}" "${POD}-data-${VER}" >/dev/null 2>&1 || true ;;
     logs)  podman logs -f "${POD}-app" ;;
     cli)   shift; podman exec -u www-data "${POD}-app" php "$@" ;;
-    *)     echo "Usage: $0 {build|up|sync|down|reset|logs|cli} [4.5|4.4.3|5.2]"; exit 1 ;;
+    *)     echo "Usage: $0 {build|up|sync|down|reset|logs|cli} [4.5|4.4.3|4.4.7|4.4.8|5.2]"; exit 1 ;;
 esac
